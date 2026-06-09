@@ -1,0 +1,15 @@
+{
+  "schema_version": 2,
+  "id": "list-id-only-and-enrich",
+  "applied_at": "2026-06-08",
+  "base_run_id": "20260510-105710",
+  "base_printing_press_version": "4.2.2",
+  "summary": "Treat encrypted list cards as order-ID + deterministic detail/invoice links only (no scraped total/date/status), and add `orders list --enrich` to fill financials/date/status from each order's invoice page.",
+  "reason": "On current markup the /your-orders/orders card body is client-side encrypted (Siege / csd-encrypted-sensitive); total/date/status are not in the static HTML and the only visible in-card text is the 'Buy it again' recommendations. Scraping those surfaced a recommendation's price/title as the order's. For encrypted cards the parser now emits just the order ID plus deterministic /gp/your-account/order-details and /gp/css/summary/print.html links (legacy plaintext cards still extract inline). The opt-in --enrich flag fetches each order's printable invoice (plaintext, carries the grand total + order date) and fills total/placedDate/currency/status, at one request per order.",
+  "files": [
+    "internal/parser/orders_list.go",
+    "internal/cli/orders_list.go"
+  ],
+  "validated_outcome": "A real logged-in amazon.ca list page yields 10 order IDs each with CAD currency and synthetic detail/invoice links and no scraped totals; the invoice page parses to the correct grand total via the shared detail parser.",
+  "upstream_issue": ""
+}

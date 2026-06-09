@@ -16,5 +16,6 @@ func newOrdersCmd(flags *rootFlags) *cobra.Command {
 	cmd.AddCommand(newOrdersGetCmd(flags))
 	cmd.AddCommand(newOrdersInvoiceCmd(flags))
 	cmd.AddCommand(newOrdersListCmd(flags))
+	cmd.AddCommand(newOrdersItemsCmd(flags))
 	return cmd
 }

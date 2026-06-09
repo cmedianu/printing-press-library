@@ -10,6 +10,7 @@ package parser
 
 import (
 	"fmt"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -139,6 +140,84 @@ func Text(n *html.Node) string {
 		return true
 	})
 	return cliutil.CleanText(sb.String())
+}
+
+// VisibleText is Text but skips <script>, <style>, <noscript>, and <template>
+// subtrees. Amazon's order pages embed the session token (ue_sid), JSON config
+// blobs, and order-ID-shaped strings inside <script> tags; a whole-document
+// Text() walk pulls those into the visible-text stream and poisons every
+// label/regex selector (e.g. ExtractOrderID grabbing the session id). Detail
+// and invoice parsing must run against the rendered body only.
+func VisibleText(n *html.Node) string {
+	if n == nil {
+		return ""
+	}
+	var sb strings.Builder
+	Walk(n, func(x *html.Node) bool {
+		if x.Type == html.ElementNode {
+			switch x.Data {
+			case "script", "style", "noscript", "template":
+				return false
+			}
+		}
+		if x.Type == html.TextNode {
+			sb.WriteString(x.Data)
+			sb.WriteString(" ")
+		}
+		return true
+	})
+	return cliutil.CleanText(sb.String())
+}
+
+// FindByDataComponent returns the first element whose data-component attribute
+// equals name. Amazon's order-detail markup tags every logical region with a
+// data-component (orderDate, itemTitle, unitPrice, shipmentStatus, …); these
+// are far more stable than CSS class chains across A/B variants and locales.
+func FindByDataComponent(n *html.Node, name string) *html.Node {
+	var found *html.Node
+	Walk(n, func(x *html.Node) bool {
+		if found != nil {
+			return false
+		}
+		if x.Type == html.ElementNode && Attr(x, "data-component") == name {
+			found = x
+			return false
+		}
+		return true
+	})
+	return found
+}
+
+// FindAllByDataComponent returns every element whose data-component equals name.
+func FindAllByDataComponent(n *html.Node, name string) []*html.Node {
+	return FindAll(n, func(x *html.Node) bool {
+		return x.Type == html.ElementNode && Attr(x, "data-component") == name
+	})
+}
+
+// CurrencyForBaseURL maps a marketplace base URL to its ISO-4217 currency code.
+// Amazon order pages render bare "$" regardless of marketplace, so the only
+// reliable currency signal is the storefront host. Defaults to USD.
+func CurrencyForBaseURL(baseURL string) string {
+	host := ""
+	if u, err := url.Parse(baseURL); err == nil {
+		host = strings.ToLower(u.Hostname())
+	}
+	byHost := []struct{ suffix, code string }{
+		{"amazon.ca", "CAD"}, {"amazon.co.uk", "GBP"}, {"amazon.co.jp", "JPY"},
+		{"amazon.com.au", "AUD"}, {"amazon.com.mx", "MXN"}, {"amazon.com.br", "BRL"},
+		{"amazon.com.tr", "TRY"}, {"amazon.in", "INR"}, {"amazon.ae", "AED"},
+		{"amazon.sa", "SAR"}, {"amazon.sg", "SGD"}, {"amazon.se", "SEK"},
+		{"amazon.pl", "PLN"}, {"amazon.de", "EUR"}, {"amazon.fr", "EUR"},
+		{"amazon.it", "EUR"}, {"amazon.es", "EUR"}, {"amazon.nl", "EUR"},
+		{"amazon.com.be", "EUR"}, {"amazon.com", "USD"},
+	}
+	for _, e := range byHost {
+		if strings.HasSuffix(host, e.suffix) {
+			return e.code
+		}
+	}
+	return "USD"
 }
 
 // FirstByTag returns the first child (or descendant) element of given tag, or nil.

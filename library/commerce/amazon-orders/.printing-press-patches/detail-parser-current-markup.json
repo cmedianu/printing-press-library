@@ -1,0 +1,16 @@
+{
+  "schema_version": 2,
+  "id": "detail-parser-current-markup",
+  "applied_at": "2026-06-08",
+  "base_run_id": "20260510-105710",
+  "base_printing_press_version": "4.2.2",
+  "summary": "Parse order-detail/invoice pages against rendered text only (skip <script>), pin the order ID from the request, and read date/total/status/items from data-component hooks — never a blind page-wide order-ID regex.",
+  "reason": "ParseOrderDetail ran Text() over the whole document including <script>, so the session token (ue_sid, e.g. 143-8440915-8787300) and JS config blobs poisoned every selector: ExtractOrderID returned the session id instead of the requested order, and the item scan picked the footer 'Amazon.ca Rewards Mastercard' credit-card promo. VisibleText() strips script/style; the order ID is pinned from the request (data-component=\"orderId\" / visible text as fallback); placed date, charge-summary totals, status, and line items come from data-component hooks (orderDate, itemTitle, shipmentStatus) which are stable across locales. moneyAfter's window was widened because the summary label and its amount sit in separate layout columns (whitespace gap between 'Grand Total:' and the value).",
+  "files": [
+    "internal/parser/order_detail.go",
+    "internal/parser/parser.go",
+    "internal/cli/orders_get.go"
+  ],
+  "validated_outcome": "Live amazon.ca order-detail and invoice pages parse to the correct order ID, placed date (2026-05-12), grand total (19.98), subtotal, GST/HST tax, CAD currency, and the real line item — previously all empty/garbage with the session id as the order ID.",
+  "upstream_issue": ""
+}

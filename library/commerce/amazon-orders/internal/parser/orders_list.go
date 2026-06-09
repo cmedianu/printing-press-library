@@ -84,11 +84,28 @@ func ParseOrderList(htmlBytes []byte, baseURL string) (*OrderListPage, error) {
 }
 
 func parseOrderCard(card *html.Node, baseURL string) OrderSummary {
-	s := OrderSummary{Currency: "USD"}
-	cardText := Text(card)
+	s := OrderSummary{Currency: CurrencyForBaseURL(baseURL)}
+	cardText := VisibleText(card)
 
 	// Order ID — most reliable signal.
 	s.OrderID = cardOrderID(card, cardText)
+
+	// Modern cards client-side-encrypt the body (csd-encrypted-sensitive): the
+	// placed date, total, status, and real line items are NOT in the static
+	// HTML — the only visible text is the in-card "Buy it again" recommendations.
+	// Scraping those would surface a recommendation's price/title as the order's,
+	// so for encrypted cards we expose the order ID plus deterministic detail and
+	// invoice links and leave financials/dates/status to be enriched from those
+	// pages (see `orders list --enrich`). Legacy plaintext cards fall through to
+	// inline extraction below.
+	if isEncryptedCard(card) {
+		if s.OrderID != "" {
+			origin := originFromBaseURL(baseURL)
+			s.DetailURL = origin + "/gp/your-account/order-details?orderID=" + s.OrderID
+			s.InvoiceURL = origin + "/gp/css/summary/print.html?orderID=" + s.OrderID
+		}
+		return s
+	}
 
 	// Placed date: look for "ORDER PLACED <date>" pair.
 	if i := strings.Index(strings.ToUpper(cardText), "ORDER PLACED"); i >= 0 {
@@ -132,6 +149,15 @@ func parseOrderCard(card *html.Node, baseURL string) OrderSummary {
 	s.DetailURL, s.InvoiceURL, s.TrackURL, s.ASINs, s.ItemTitles = extractCardLinks(card, baseURL)
 
 	return s
+}
+
+// isEncryptedCard reports whether a card's body is client-side encrypted
+// (Siege / csd-encrypted-sensitive), meaning its financials/dates/status are
+// not present in the static HTML.
+func isEncryptedCard(card *html.Node) bool {
+	return len(FindAll(card, func(n *html.Node) bool {
+		return n.Type == html.ElementNode && HasClassContaining(n, "csd-encrypted-sensitive")
+	})) > 0
 }
 
 // cardOrderID resolves the order ID for a card. Amazon stopped rendering the

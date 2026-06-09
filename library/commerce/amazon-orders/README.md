@@ -289,8 +289,12 @@ amazon-orders-pp-cli orders list
 # JSON for scripting and agents
 amazon-orders-pp-cli orders list --json
 
+# The list page is order IDs + links only (Amazon encrypts the card bodies).
+# --enrich fills total/placedDate/status from each order's invoice page.
+amazon-orders-pp-cli orders list --enrich --json
+
 # Filter to specific fields
-amazon-orders-pp-cli orders list --json --select id,name,status
+amazon-orders-pp-cli orders list --json --select orderId,placedDate,total
 
 # Dry run — show the request without sending
 amazon-orders-pp-cli orders list --dry-run

@@ -47,22 +47,49 @@ type OrderDetail struct {
 // OrderDetail. Fields not present in the input are left zero / empty. baseURL is
 // the configured marketplace origin used to resolve relative product/track
 // links; pass "" to default to the US storefront.
-func ParseOrderDetail(htmlBytes []byte, baseURL string) (*OrderDetail, error) {
+func ParseOrderDetail(htmlBytes []byte, baseURL, orderID string) (*OrderDetail, error) {
 	doc, err := Parse(htmlBytes)
 	if err != nil {
 		return nil, err
 	}
-	od := &OrderDetail{Currency: "USD"}
-	docText := Text(doc)
+	od := &OrderDetail{Currency: CurrencyForBaseURL(baseURL)}
 
-	od.OrderID = ExtractOrderID(docText)
-	if i := strings.Index(strings.ToUpper(docText), "ORDER PLACED"); i >= 0 {
-		window := docText[i:min(i+60, len(docText))]
-		raw := FirstDateLike(window)
-		if raw != "" {
+	// Parse against rendered text only. Amazon's order pages embed the session
+	// token (ue_sid) and JSON config blobs inside <script>; a whole-document
+	// Text() walk pulls those order-ID-shaped strings into the stream and
+	// hijacks every selector (the session id 143-… outranking the real order).
+	docText := VisibleText(doc)
+
+	// Order ID is authoritative from the request — never a blind page-wide
+	// regex. Fall back to the orderId data-component, then visible text.
+	od.OrderID = strings.TrimSpace(orderID)
+	if od.OrderID == "" {
+		if n := FindByDataComponent(doc, "orderId"); n != nil {
+			od.OrderID = ExtractOrderID(VisibleText(n))
+		}
+	}
+	if od.OrderID == "" {
+		od.OrderID = ExtractOrderID(docText)
+	}
+
+	// Placed date: data-component="orderDate" holds e.g. "May 12, 2026".
+	if n := FindByDataComponent(doc, "orderDate"); n != nil {
+		if raw := FirstDateLike(VisibleText(n)); raw != "" {
 			od.PlacedRaw = raw
 			if t := ParseDate(raw); !t.IsZero() {
 				od.PlacedDate = t.Format("2006-01-02")
+			}
+		}
+	}
+	if od.PlacedDate == "" {
+		if i := strings.Index(strings.ToUpper(docText), "ORDER PLACED"); i >= 0 {
+			window := docText[i:min(i+60, len(docText))]
+			raw := FirstDateLike(window)
+			if raw != "" {
+				od.PlacedRaw = raw
+				if t := ParseDate(raw); !t.IsZero() {
+					od.PlacedDate = t.Format("2006-01-02")
+				}
 			}
 		}
 	}
@@ -99,103 +126,122 @@ func ParseOrderDetail(htmlBytes []byte, baseURL string) (*OrderDetail, error) {
 		od.PaymentMethod = pm
 	}
 
-	// Money totals: scan text for known labels and the next $ amount.
+	// Money totals: labels are immediately followed by the amount in visible
+	// text ("Grand Total: $19.98"). Marketplace tax labels vary (US "Sales
+	// Tax"/"Estimated tax", CA "GST/HST", etc.).
 	od.ItemSubtotal = moneyAfter(docText, "Item(s) Subtotal")
+	if od.ItemSubtotal == 0 {
+		od.ItemSubtotal = moneyAfter(docText, "Subtotal")
+	}
 	od.Shipping = moneyAfter(docText, "Shipping & Handling")
-	if t := moneyAfter(docText, "Estimated tax to be collected"); t != 0 {
-		od.TaxAmount = t
-	} else {
-		od.TaxAmount = moneyAfter(docText, "Sales Tax")
+	for _, lbl := range []string{"Estimated tax to be collected", "GST/HST", "Estimated GST/HST", "Sales Tax", "Tax"} {
+		if t := moneyAfter(docText, lbl); t != 0 {
+			od.TaxAmount = t
+			break
+		}
 	}
 	od.GrandTotal = moneyAfter(docText, "Grand Total")
 	if od.GrandTotal == 0 {
 		od.GrandTotal = moneyAfter(docText, "Order Total")
 	}
 
-	// Items: every distinct ASIN-bearing /dp/ link within the items section.
+	// Items: scope to data-component="itemTitle" regions so footer / promo
+	// /dp/ links (e.g. the Amazon credit-card nav) are never mistaken for line
+	// items. Each region wraps the product link and title text.
 	itemSeen := map[string]bool{}
-	FindAll(doc, func(n *html.Node) bool {
-		if n.Type != html.ElementNode || n.Data != "a" {
-			return true
-		}
-		href := Attr(n, "href")
-		if !strings.Contains(href, "/dp/") {
-			return true
-		}
-		asin := ExtractASIN(href)
-		if asin == "" || itemSeen[asin] {
-			return true
-		}
-		itemSeen[asin] = true
-		title := strings.TrimSpace(Text(n))
-		if title == "" {
-			return true
-		}
-		od.Items = append(od.Items, OrderItem{
-			ASIN:       asin,
-			Title:      title,
-			ProductURL: abs(baseURL, href),
-		})
-		return true
-	})
-
-	// Shipments: each "Arriving …" / "Delivered …" header is one shipment.
-	shipmentBlocks := FindAll(doc, func(n *html.Node) bool {
-		if n.Type != html.ElementNode {
-			return false
-		}
-		// Heuristic: divs whose text starts with "Arriving" or "Delivered".
-		if HasClassContaining(n, "shipment") || HasClassContaining(n, "shipment-tracking") {
-			return true
-		}
-		return false
-	})
-	for _, sb := range shipmentBlocks {
-		t := Text(sb)
-		if t == "" {
-			continue
-		}
-		st, eta, del := extractStatus(t)
-		if st == "" {
-			continue
-		}
-		// Skip duplicates by exact text.
-		dup := false
-		for _, existing := range od.Shipments {
-			if existing.Status == st && existing.ETADate == eta && existing.DeliveredOn == del {
-				dup = true
-				break
-			}
-		}
-		if dup {
-			continue
-		}
-		ship := ShipmentSummary{Status: st, ETADate: eta, DeliveredOn: del}
-		// Track URL on this block, if any.
-		FindAll(sb, func(n *html.Node) bool {
-			if ship.TrackURL != "" {
+	for _, comp := range FindAllByDataComponent(doc, "itemTitle") {
+		var href string
+		Walk(comp, func(n *html.Node) bool {
+			if href != "" {
 				return false
 			}
 			if n.Type == html.ElementNode && n.Data == "a" {
-				href := Attr(n, "href")
-				if strings.Contains(href, "ship-track") {
-					ship.TrackURL = abs(baseURL, href)
+				if h := Attr(n, "href"); strings.Contains(h, "/dp/") || strings.Contains(h, "/gp/product/") {
+					href = h
+					return false
 				}
 			}
 			return true
 		})
-		od.Shipments = append(od.Shipments, ship)
+		title := strings.TrimSpace(VisibleText(comp))
+		asin := ExtractASIN(href)
+		key := asin
+		if key == "" {
+			key = title
+		}
+		if title == "" || itemSeen[key] {
+			continue
+		}
+		itemSeen[key] = true
+		item := OrderItem{ASIN: asin, Title: title}
+		if href != "" {
+			item.ProductURL = abs(baseURL, href)
+		}
+		od.Items = append(od.Items, item)
+	}
+
+	// Shipments / status: data-component="shipmentStatus" carries the per-parcel
+	// state ("Delivered", "Arriving May 20"). Fall back to legacy class-based
+	// shipment blocks when the component is absent.
+	for _, sc := range FindAllByDataComponent(doc, "shipmentStatus") {
+		st, eta, del := extractStatus(VisibleText(sc))
+		if st == "" {
+			continue
+		}
+		if !hasShipment(od.Shipments, st, eta, del) {
+			od.Shipments = append(od.Shipments, ShipmentSummary{Status: st, ETADate: eta, DeliveredOn: del})
+		}
+	}
+	if len(od.Shipments) == 0 {
+		shipmentBlocks := FindAll(doc, func(n *html.Node) bool {
+			return n.Type == html.ElementNode && (HasClassContaining(n, "shipment") || HasClassContaining(n, "shipment-tracking"))
+		})
+		for _, sb := range shipmentBlocks {
+			st, eta, del := extractStatus(VisibleText(sb))
+			if st == "" || hasShipment(od.Shipments, st, eta, del) {
+				continue
+			}
+			ship := ShipmentSummary{Status: st, ETADate: eta, DeliveredOn: del}
+			Walk(sb, func(n *html.Node) bool {
+				if ship.TrackURL != "" {
+					return false
+				}
+				if n.Type == html.ElementNode && n.Data == "a" && strings.Contains(Attr(n, "href"), "ship-track") {
+					ship.TrackURL = abs(baseURL, Attr(n, "href"))
+					return false
+				}
+				return true
+			})
+			od.Shipments = append(od.Shipments, ship)
+		}
 	}
 
 	return od, nil
 }
 
+// hasShipment reports whether a shipment with the same status/eta/delivered is
+// already recorded, so the component and class-based passes don't double-count.
+func hasShipment(shipments []ShipmentSummary, status, eta, delivered string) bool {
+	for _, s := range shipments {
+		if s.Status == status && s.ETADate == eta && s.DeliveredOn == delivered {
+			return true
+		}
+	}
+	return false
+}
+
 // moneyAfter returns the first money value appearing after label in text.
+//
+// On current Amazon order-summary markup the label and its amount sit in
+// adjacent layout columns, so VisibleText emits a run of whitespace between
+// them ("Grand Total:" … "$19.98"). The window is sized to span that gap; the
+// amount is always the first money token after its own label, so a generous
+// window cannot bleed into the next row's value.
 func moneyAfter(text, label string) float64 {
 	i := strings.Index(text, label)
 	if i < 0 {
 		return 0
 	}
-	window := text[i:min(i+len(label)+60, len(text))]
+	window := text[i:min(i+len(label)+300, len(text))]
 	return ExtractMoney(window)
 }

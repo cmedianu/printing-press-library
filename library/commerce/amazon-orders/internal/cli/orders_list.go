@@ -4,10 +4,12 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 
+	"github.com/mvanhorn/printing-press-library/library/commerce/amazon-orders/internal/client"
 	"github.com/mvanhorn/printing-press-library/library/commerce/amazon-orders/internal/parser"
 	"github.com/spf13/cobra"
 )
@@ -15,6 +17,7 @@ import (
 func newOrdersListCmd(flags *rootFlags) *cobra.Command {
 	var flagTimeFilter string
 	var flagStartIndex int
+	var flagEnrich bool
 
 	cmd := &cobra.Command{
 		Use:         "list",
@@ -54,6 +57,13 @@ func newOrdersListCmd(flags *rootFlags) *cobra.Command {
 				page, perr := parser.ParseOrderList(data, c.BaseURL)
 				if perr != nil {
 					return fmt.Errorf("parsing Amazon order list HTML: %w", perr)
+				}
+				// The list page is order-IDs + links only (the card body is
+				// client-side encrypted). --enrich fetches each order's invoice
+				// page to fill total/date/status, at the cost of one request per
+				// order.
+				if flagEnrich {
+					enrichOrdersFromInvoice(cmd.Context(), c, page.Orders)
 				}
 				if data, err = json.Marshal(page.Orders); err != nil {
 					return fmt.Errorf("marshalling parsed orders: %w", err)
@@ -99,6 +109,60 @@ func newOrdersListCmd(flags *rootFlags) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&flagTimeFilter, "time-filter", "months-3", "Time window: year-YYYY, last30days, months-3, months-6, archived.")
 	cmd.Flags().IntVar(&flagStartIndex, "start-index", 0, "0-indexed offset into the order list (Amazon serves ~10 orders per page).")
+	cmd.Flags().BoolVar(&flagEnrich, "enrich", false, "Fetch each order's invoice page to fill total, placed date, and status (one request per order).")
 
 	return cmd
+}
+
+// enrichOrdersFromInvoice fills total/placedDate/currency/status on each order
+// summary by fetching and parsing its printable invoice page
+// (/gp/css/summary/print.html), which is plaintext (unlike the encrypted list
+// card). Failures per order are non-fatal: the order keeps its ID + links.
+func enrichOrdersFromInvoice(ctx context.Context, c *client.Client, orders []parser.OrderSummary) {
+	for i := range orders {
+		if err := ctx.Err(); err != nil {
+			return
+		}
+		id := orders[i].OrderID
+		if id == "" {
+			continue
+		}
+		raw, err := c.Get("/gp/css/summary/print.html", map[string]string{"orderID": id})
+		if err != nil {
+			continue
+		}
+		detail, perr := parser.ParseOrderDetail(raw, c.BaseURL, id)
+		if perr != nil {
+			continue
+		}
+		if detail.GrandTotal != 0 {
+			orders[i].Total = detail.GrandTotal
+		}
+		if detail.Currency != "" {
+			orders[i].Currency = detail.Currency
+		}
+		if detail.PlacedDate != "" {
+			orders[i].PlacedDate = detail.PlacedDate
+			orders[i].PlacedRaw = detail.PlacedRaw
+		}
+		if len(detail.Shipments) > 0 {
+			orders[i].Status = detail.Shipments[0].Status
+			orders[i].ETADate = detail.Shipments[0].ETADate
+			orders[i].DeliveredOn = detail.Shipments[0].DeliveredOn
+		}
+		if len(detail.Items) > 0 {
+			titles := make([]string, 0, len(detail.Items))
+			asins := make([]string, 0, len(detail.Items))
+			for _, it := range detail.Items {
+				if it.Title != "" {
+					titles = append(titles, it.Title)
+				}
+				if it.ASIN != "" {
+					asins = append(asins, it.ASIN)
+				}
+			}
+			orders[i].ItemTitles = titles
+			orders[i].ASINs = asins
+		}
+	}
 }

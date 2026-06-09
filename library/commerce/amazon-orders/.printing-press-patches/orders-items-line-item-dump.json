@@ -1,0 +1,16 @@
+{
+  "schema_version": 2,
+  "id": "orders-items-line-item-dump",
+  "applied_at": "2026-06-08",
+  "base_run_id": "20260510-105710",
+  "base_printing_press_version": "4.2.2",
+  "summary": "Add `orders items`, a flat dump of purchased line items across recent orders, fetching each order's detail page since the encrypted listing page no longer carries item data.",
+  "reason": "Amazon client-side-encrypts the order-history listing, so OrderSummary.ItemTitles/ASINs are empty from the list page — item data only exists on each order's detail page. `orders items` walks the history for IDs and fetches per-order detail to emit one row per purchased item (orderId, placedDate, asin, title, orderTotal, currency). The same gap means `find` and `top-items`, which read items off the list page, return nothing on current markup until they are likewise switched to per-order enrichment (tracked as follow-up); `orders list --enrich` already backfills items on the summary.",
+  "files": [
+    "internal/cli/orders_items.go",
+    "internal/cli/orders.go",
+    "internal/cli/orders_list.go"
+  ],
+  "validated_outcome": "orders get / the shared detail parser extract the real line item (B073XGRR42 Trekology pillow, not the footer credit-card promo) from live amazon.ca detail/invoice HTML; orders items flattens those per order.",
+  "upstream_issue": ""
+}

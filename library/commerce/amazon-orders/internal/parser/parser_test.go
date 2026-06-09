@@ -183,19 +183,22 @@ func TestParseOrderListEncryptedSlotID(t *testing.T) {
 		if !wantIDs[o.OrderID] {
 			t.Errorf("unexpected OrderID %q (session id 143-8440915-8787300 must not be picked up)", o.OrderID)
 		}
-	}
-	// Marketplace-aware abs(): the order-details link must resolve to .ca, not .com.
-	var withDetail *OrderSummary
-	for i := range page.Orders {
-		if page.Orders[i].DetailURL != "" {
-			withDetail = &page.Orders[i]
+		// Encrypted cards expose marketplace currency + deterministic .ca links,
+		// and never a scraped total (the in-card recommendation prices).
+		if o.Currency != "CAD" {
+			t.Errorf("Currency = %q, want CAD", o.Currency)
 		}
-	}
-	if withDetail == nil {
-		t.Fatal("expected one order with a detail URL")
-	}
-	if got := withDetail.DetailURL; got != "https://www.amazon.ca/your-orders/order-details?orderID=701-2026192-0189867" {
-		t.Errorf("DetailURL = %q, want amazon.ca-resolved URL", got)
+		if o.Total != 0 {
+			t.Errorf("Total = %v, want 0 (must not scrape recommendation prices from encrypted cards)", o.Total)
+		}
+		wantDetail := "https://www.amazon.ca/gp/your-account/order-details?orderID=" + o.OrderID
+		if o.DetailURL != wantDetail {
+			t.Errorf("DetailURL = %q, want %q", o.DetailURL, wantDetail)
+		}
+		wantInvoice := "https://www.amazon.ca/gp/css/summary/print.html?orderID=" + o.OrderID
+		if o.InvoiceURL != wantInvoice {
+			t.Errorf("InvoiceURL = %q, want %q", o.InvoiceURL, wantInvoice)
+		}
 	}
 }
 
