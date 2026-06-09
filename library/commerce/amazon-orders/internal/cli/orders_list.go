@@ -179,6 +179,23 @@ func enrichOrdersFromInvoice(ctx context.Context, c *client.Client, orders []par
 			orders[i].ASINs = asins
 			orders[i].Items = detail.Items
 		}
+		// Carry the full detail-page financials, payment, ship-to, and per-shipment
+		// breakdown into the stored summary so they survive sync and local reads.
+		orders[i].ItemSubtotal = detail.ItemSubtotal
+		orders[i].Shipping = detail.Shipping
+		orders[i].Tax = detail.TaxAmount
+		if detail.ShipTo != "" {
+			orders[i].ShipTo = detail.ShipTo
+		}
+		if detail.PaymentMethod != "" {
+			orders[i].PaymentMethod = detail.PaymentMethod
+		}
+		if detail.PaymentLast4 != "" {
+			orders[i].PaymentLast4 = detail.PaymentLast4
+		}
+		if len(detail.Shipments) > 0 {
+			orders[i].Shipments = detail.Shipments
+		}
 	}
 }
 

@@ -289,6 +289,16 @@ func syncResource(c interface {
 		}
 	}
 
+	// Transactions is an HTML ledger (charges + refunds) with POST-based "next
+	// page" pagination, not JSON — the generic path would store the page as one
+	// raw row. A dedicated path parses each page into structured rows and walks
+	// the pagination.
+	if resource == "transactions" {
+		if cc, ok := c.(*client.Client); ok {
+			return syncTransactionsResource(cc, db, started, maxPages)
+		}
+	}
+
 	path, err := syncResourcePath(resource)
 	if err != nil {
 		return syncResult{Resource: resource, Err: err, Duration: time.Since(started)}
@@ -558,6 +568,132 @@ func syncOrdersResource(c *client.Client, db *store.Store, started time.Time, ma
 		fmt.Fprintf(os.Stdout, `{"event":"sync_complete","resource":"%s","total":%d,"duration_ms":%d}`+"\n", resource, stored, time.Since(started).Milliseconds())
 	}
 	return syncResult{Resource: resource, Count: stored, Duration: time.Since(started)}
+}
+
+// Pagination tokens embedded in a transactions page. The CSRF token is carried
+// inside an HTML-entity-escaped JSON blob in the widget state; the next-page key
+// is the (escaped) name of a DefaultNextPageNavigationEvent form field.
+var (
+	txCSRFRe  = regexp.MustCompile(`&quot;anti-csrftoken-a2z&quot;:&quot;([^&]+)&quot;`)
+	txStateRe = regexp.MustCompile(`name="ppw-widgetState"\s+value="([^"]+)"`)
+	txNextRe  = regexp.MustCompile(`name="(ppw-widgetEvent:DefaultNextPageNavigationEvent:\{[^"]+\})"`)
+)
+
+// syncTransactionsResource fetches the transactions ledger (charges + refunds),
+// parses each page into structured rows, and walks Amazon's POST-based "next
+// page" pagination until exhausted or maxPages is hit. Rows are keyed by a
+// stable composite so re-syncs overwrite rather than duplicate.
+func syncTransactionsResource(c *client.Client, db *store.Store, started time.Time, maxPages int) syncResult {
+	const resource = "transactions"
+	const path = "/cpe/yourpayments/transactions"
+	ctx := context.Background()
+
+	// Clear any legacy raw-HTML row the generic path stored under the resource name.
+	_ = db.Delete(resource, resource)
+
+	raw, err := c.Get(path, nil)
+	if err != nil {
+		if w, ok := isSyncAccessWarning(err); ok {
+			if !humanFriendly {
+				fmt.Fprintf(os.Stdout, `{"event":"sync_warning","resource":"%s","status":%d,"reason":"%s","message":"%s"}`+"\n",
+					resource, w.Status, w.Reason, strings.ReplaceAll(w.Message, `"`, `\"`))
+			}
+			return syncResult{Resource: resource, Warn: fmt.Errorf("skipped %s: %s", resource, w.Reason), Duration: time.Since(started)}
+		}
+		if !humanFriendly {
+			fmt.Fprintf(os.Stdout, `{"event":"sync_error","resource":"%s","error":"%s"}`+"\n", resource, strings.ReplaceAll(err.Error(), `"`, `\"`))
+		}
+		return syncResult{Resource: resource, Err: fmt.Errorf("fetching %s: %w", resource, err), Duration: time.Since(started)}
+	}
+
+	if maxPages <= 0 {
+		maxPages = 100
+	}
+	seen := map[string]bool{}
+	stored := 0
+	pageHTML := []byte(raw)
+	for page := 0; page < maxPages; page++ {
+		if err := ctx.Err(); err != nil {
+			break
+		}
+		parsed, perr := parser.ParseTransactions(pageHTML)
+		if perr != nil {
+			break
+		}
+		newOnPage := 0
+		for _, t := range parsed.Transactions {
+			key := transactionKey(t)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			data, mErr := json.Marshal(t)
+			if mErr != nil {
+				continue
+			}
+			if err := db.Upsert(resource, key, data); err != nil {
+				return syncResult{Resource: resource, Count: stored, Err: fmt.Errorf("upserting %s: %w", resource, err), Duration: time.Since(started)}
+			}
+			stored++
+			newOnPage++
+		}
+		// Stop at the last page (no next-page control) or if a page added nothing
+		// new (guards against a repeating token looping forever).
+		form, ok := nextTransactionsForm(pageHTML)
+		if !ok || newOnPage == 0 {
+			break
+		}
+		respBody, _, postErr := c.PostWithHeaders(path, form, map[string]string{"Referer": c.BaseURL + path})
+		if postErr != nil {
+			break
+		}
+		pageHTML = []byte(respBody)
+	}
+
+	_ = db.SaveSyncState(resource, "", stored)
+	if !humanFriendly {
+		fmt.Fprintf(os.Stdout, `{"event":"sync_complete","resource":"%s","total":%d,"duration_ms":%d}`+"\n", resource, stored, time.Since(started).Milliseconds())
+	}
+	return syncResult{Resource: resource, Count: stored, Duration: time.Since(started)}
+}
+
+// nextTransactionsForm builds the form body for the next-page POST from the
+// tokens on a transactions page. Returns false when the page has no next-page
+// control (i.e. the last page).
+func nextTransactionsForm(pageHTML []byte) (url.Values, bool) {
+	s := string(pageHTML)
+	next := txNextRe.FindStringSubmatch(s)
+	if next == nil {
+		return nil, false
+	}
+	state := txStateRe.FindStringSubmatch(s)
+	csrf := txCSRFRe.FindStringSubmatch(s)
+	if state == nil || csrf == nil {
+		return nil, false
+	}
+	form := url.Values{}
+	form.Set("anti-csrftoken-a2z", csrf[1])
+	form.Set("ppw-widgetState", state[1])
+	form.Set(unescapeEntities(next[1]), "") // the field NAME carries the next-page key
+	return form, true
+}
+
+// unescapeEntities resolves the handful of HTML entities Amazon emits inside the
+// widget-event field name.
+func unescapeEntities(s string) string {
+	s = strings.ReplaceAll(s, "&quot;", `"`)
+	s = strings.ReplaceAll(s, "&amp;", "&")
+	return s
+}
+
+// transactionKey is a stable, idempotent upsert key: same transaction → same
+// key across re-syncs, so a --full resync overwrites instead of duplicating.
+func transactionKey(t parser.Transaction) string {
+	desc := t.Description
+	if len(desc) > 24 {
+		desc = desc[:24]
+	}
+	return fmt.Sprintf("%s|%s|%.2f|%s|%s", t.Date, t.OrderID, t.Amount, t.PaymentLast4, desc)
 }
 
 // fetchAllOrdersForSync walks `years` calendar-year windows back from the

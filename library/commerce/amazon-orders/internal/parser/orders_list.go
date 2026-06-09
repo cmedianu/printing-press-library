@@ -26,9 +26,18 @@ type OrderSummary struct {
 	// quantity) once an order has been enriched from its detail/invoice page.
 	// Empty on a bare listing fetch.
 	Items []OrderItem `json:"items,omitempty"`
-	DetailURL   string   `json:"detailUrl,omitempty"`
-	InvoiceURL  string   `json:"invoiceUrl,omitempty"`
-	TrackURL    string   `json:"trackUrl,omitempty"`
+	// Detail-page financials, payment, and per-shipment breakdown. Populated by
+	// enrichment from the order-details/invoice page; empty on a bare listing
+	// fetch. Total (above) mirrors the order's grand total.
+	ItemSubtotal  float64           `json:"itemSubtotal,omitempty"`
+	Shipping      float64           `json:"shipping,omitempty"`
+	Tax           float64           `json:"tax,omitempty"`
+	PaymentMethod string            `json:"paymentMethod,omitempty"`
+	PaymentLast4  string            `json:"paymentLast4,omitempty"`
+	Shipments     []ShipmentSummary `json:"shipments,omitempty"`
+	DetailURL     string            `json:"detailUrl,omitempty"`
+	InvoiceURL    string            `json:"invoiceUrl,omitempty"`
+	TrackURL      string            `json:"trackUrl,omitempty"`
 }
 
 // OrderListPage is the parsed result of a single /your-orders/orders page.

@@ -185,12 +185,21 @@ func (c *Client) do(method, path string, params map[string]string, body any, hea
 	targetURL := c.BaseURL + path
 
 	var bodyBytes []byte
+	isForm := false
 	if body != nil {
-		b, err := json.Marshal(body)
-		if err != nil {
-			return nil, 0, fmt.Errorf("marshaling body: %w", err)
+		// url.Values bodies are sent form-encoded (Amazon's ppw widget endpoints,
+		// e.g. transactions pagination, expect application/x-www-form-urlencoded);
+		// everything else is JSON.
+		if form, ok := body.(url.Values); ok {
+			bodyBytes = []byte(form.Encode())
+			isForm = true
+		} else {
+			b, err := json.Marshal(body)
+			if err != nil {
+				return nil, 0, fmt.Errorf("marshaling body: %w", err)
+			}
+			bodyBytes = b
 		}
-		bodyBytes = b
 	}
 
 	// Resolve auth material before the dry-run branch so --dry-run can preview
@@ -223,7 +232,11 @@ func (c *Client) do(method, path string, params map[string]string, body any, hea
 			return nil, 0, fmt.Errorf("creating request: %w", err)
 		}
 		if bodyBytes != nil {
-			req.Header.Set("Content-Type", "application/json")
+			if isForm {
+				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			} else {
+				req.Header.Set("Content-Type", "application/json")
+			}
 		}
 
 		if params != nil {
