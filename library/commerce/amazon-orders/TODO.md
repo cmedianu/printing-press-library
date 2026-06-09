@@ -58,7 +58,28 @@ status only land for the 38 orders where the invoice yielded nothing.
 `shipments`/`status` when empty. Cost: ~2 requests/order (~doubles the 2-yr sync to ~12-14
 min). Alternatively fetch order-details first and only fall back to invoice for the total.
 
-## Open item 3 — minor
+## Open item 3 — sync degrades enriched rows on bot-wall (HIGH, data-loss bug)
+
+Confirmed the hard way: a deep `sync --full --years 7` tripped Amazon's bot wall partway
+(23-min walk), and **`syncOrdersResource` then upserted BARE order rows (id only, enrichment
+failed → empty) OVER previously-enriched rows** — it dropped 2025 from 152 enriched to 86. So
+a re-sync that hits the wall *destroys* good local data.
+
+**Fix options:**
+- In `syncOrdersResource`, **don't upsert an order whose enrichment came back empty if a richer
+  row already exists** in the store (read-before-write, or merge: keep existing items/total/date
+  when the fresh fetch has none).
+- Detect the wall (a run of consecutive empty enrichments / a challenge page) and **abort the
+  walk** rather than persisting bare rows.
+- Cap/space enrichment: `sync` should pace at ~1 req/s and/or bound depth per run; deep walks
+  reliably trip the wall. Consider a `--year YYYY` single-year sync (vs only cumulative
+  `--years N`) so backfill can go one gentle year at a time without re-walking newer years.
+
+Workaround in use: enrich one year at a time via `orders list --time-filter year-YYYY --enrich`
+paged at `--rate-limit 1`, keep only rows with items, upsert directly into the store
+(`~/amazon-enrich/enrich_year_to_store.py`).
+
+## Open item 4 — minor
 
 - Item-level `seller` / `condition`: present in the `OrderItem` struct but
   `ParseOrderDetail` (`internal/parser/order_detail.go`, item loop ~line 180) never sets them
