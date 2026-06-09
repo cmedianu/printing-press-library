@@ -4,10 +4,9 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/mvanhorn/printing-press-library/library/commerce/amazon-orders/internal/store"
-	"github.com/spf13/cobra"
 	"net/url"
 	"os"
 	"regexp"
@@ -16,6 +15,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/mvanhorn/printing-press-library/library/commerce/amazon-orders/internal/client"
+	"github.com/mvanhorn/printing-press-library/library/commerce/amazon-orders/internal/store"
+	"github.com/spf13/cobra"
 )
 
 // syncResult holds the outcome of syncing a single resource.
@@ -272,6 +275,17 @@ func syncResource(c interface {
 		fmt.Fprintf(os.Stdout, `{"event":"sync_start","resource":"%s"}`+"\n", resource)
 	}
 
+	// The orders listing is HTML, not JSON, and on current markup the card
+	// bodies are client-side encrypted (order IDs only). The generic JSON sync
+	// path can't parse it, so orders get a dedicated path that parses the list,
+	// enriches each order from its invoice/detail page (total/date/status/items),
+	// and persists structured per-order rows keyed by order ID.
+	if resource == "orders" {
+		if cc, ok := c.(*client.Client); ok {
+			return syncOrdersResource(cc, db, started, maxPages)
+		}
+	}
+
 	path, err := syncResourcePath(resource)
 	if err != nil {
 		return syncResult{Resource: resource, Err: err, Duration: time.Since(started)}
@@ -486,6 +500,56 @@ func syncResource(c interface {
 	}
 
 	return syncResult{Resource: resource, Count: totalCount, Duration: time.Since(started)}
+}
+
+// syncOrdersResource parses the order-history listing, enriches each order from
+// its invoice/detail page, and persists structured per-order rows. This is the
+// orders equivalent of `orders list --enrich` — without it the local store
+// would hold list-only rows (order ID + links, no total/date/status) because
+// the listing page is client-side encrypted.
+func syncOrdersResource(c *client.Client, db *store.Store, started time.Time, maxPages int) syncResult {
+	const resource = "orders"
+	ctx := context.Background()
+
+	orders, err := fetchOrderListPages(ctx, c, "", maxPages)
+	if err != nil {
+		if w, ok := isSyncAccessWarning(err); ok {
+			if !humanFriendly {
+				fmt.Fprintf(os.Stdout, `{"event":"sync_warning","resource":"%s","status":%d,"reason":"%s","message":"%s"}`+"\n",
+					resource, w.Status, w.Reason, strings.ReplaceAll(w.Message, `"`, `\"`))
+			}
+			return syncResult{Resource: resource, Warn: fmt.Errorf("skipped %s: %s", resource, w.Reason), Duration: time.Since(started)}
+		}
+		if !humanFriendly {
+			fmt.Fprintf(os.Stdout, `{"event":"sync_error","resource":"%s","error":"%s"}`+"\n", resource, strings.ReplaceAll(err.Error(), `"`, `\"`))
+		}
+		return syncResult{Resource: resource, Err: fmt.Errorf("fetching %s: %w", resource, err), Duration: time.Since(started)}
+	}
+
+	// Enrich each order so grandTotal/placedDate/status/items land in the store.
+	enrichOrdersFromInvoice(ctx, c, orders)
+
+	stored := 0
+	for i := range orders {
+		id := orders[i].OrderID
+		if id == "" {
+			continue
+		}
+		data, err := json.Marshal(orders[i])
+		if err != nil {
+			continue
+		}
+		if err := db.Upsert(resource, id, data); err != nil {
+			return syncResult{Resource: resource, Count: stored, Err: fmt.Errorf("upserting %s %s: %w", resource, id, err), Duration: time.Since(started)}
+		}
+		stored++
+	}
+
+	_ = db.SaveSyncState(resource, "", stored)
+	if !humanFriendly {
+		fmt.Fprintf(os.Stdout, `{"event":"sync_complete","resource":"%s","total":%d,"duration_ms":%d}`+"\n", resource, stored, time.Since(started).Milliseconds())
+	}
+	return syncResult{Resource: resource, Count: stored, Duration: time.Since(started)}
 }
 
 // paginationDefaults holds the resolved pagination parameter names and page size.

@@ -76,7 +76,7 @@ func dumpPurchasedItems(ctx context.Context, c *client.Client, orders []parser.O
 		if o.OrderID == "" {
 			continue
 		}
-		detail := fetchOrderDetail(c, o.OrderID)
+		detail := fetchOrderEnrichment(c, o.OrderID)
 		if detail == nil {
 			continue
 		}
@@ -93,18 +93,4 @@ func dumpPurchasedItems(ctx context.Context, c *client.Client, orders []parser.O
 		}
 	}
 	return out
-}
-
-// fetchOrderDetail fetches and parses a single order's detail page. Returns nil
-// on any fetch/parse error so callers can skip the order.
-func fetchOrderDetail(c *client.Client, orderID string) *parser.OrderDetail {
-	raw, err := c.Get("/your-orders/order-details", map[string]string{"orderID": orderID})
-	if err != nil {
-		return nil
-	}
-	detail, perr := parser.ParseOrderDetail(raw, c.BaseURL, orderID)
-	if perr != nil {
-		return nil
-	}
-	return detail
 }

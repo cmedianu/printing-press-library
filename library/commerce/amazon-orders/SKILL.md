@@ -143,7 +143,7 @@ This CLI was generated with browser-observed traffic context.
 
 **Hand-written commands**
 
-- `amazon-orders-pp-cli sync` — Sync order history into the local SQLite store. Use `--since 90d` for incremental, `--full` to re-walk everything.
+- `amazon-orders-pp-cli sync` — Sync order history into the local SQLite store. The orders resource parses the listing and enriches each order from its invoice/detail page, so the store holds full rows (total, placed date, status, items), not just IDs. Use `--since 90d` for incremental, `--full` to re-walk everything.
 - `amazon-orders-pp-cli orders list` — List orders with `--time-filter` (year-YYYY, last30days, months-3) and `--start-index` paging. The list page is **order IDs + links only** — Amazon client-side-encrypts the card bodies, so `total`/`placedDate`/`status` are blank here. Add `--enrich` to fill them from each order's invoice page (one request per order), or call `orders get`/`orders invoice` for a single order.
 - `amazon-orders-pp-cli orders get <order-id>` — Show full detail for one order (items, shipments, payment, totals). Amounts are in the marketplace currency (CAD on amazon.ca, GBP on .co.uk, …).
 - `amazon-orders-pp-cli orders items` — Dump every purchased line item across recent orders (one row per item: order ID, placed date, ASIN, title, order total). Scope with `--window`, bound the per-order detail fetches with `--max-orders`.

@@ -127,12 +127,8 @@ func enrichOrdersFromInvoice(ctx context.Context, c *client.Client, orders []par
 		if id == "" {
 			continue
 		}
-		raw, err := c.Get("/gp/css/summary/print.html", map[string]string{"orderID": id})
-		if err != nil {
-			continue
-		}
-		detail, perr := parser.ParseOrderDetail(raw, c.BaseURL, id)
-		if perr != nil {
+		detail := fetchOrderEnrichment(c, id)
+		if detail == nil {
 			continue
 		}
 		if detail.GrandTotal != 0 {
@@ -165,4 +161,39 @@ func enrichOrdersFromInvoice(ctx context.Context, c *client.Client, orders []par
 			orders[i].ASINs = asins
 		}
 	}
+}
+
+// fetchOrderEnrichment resolves an order's financials/date/status/items by
+// trying the printable invoice page first (smallest, usually plaintext with the
+// grand total), then falling back to the full order-details page. Physical and
+// digital (D01) orders, and some order-detail A/B variants, render their totals
+// in different layouts; trying both pages recovers orders the invoice page
+// alone leaves empty. Returns nil only when neither page parses.
+func fetchOrderEnrichment(c *client.Client, orderID string) *parser.OrderDetail {
+	type source struct {
+		path  string
+		param string
+	}
+	sources := []source{
+		{"/gp/css/summary/print.html", "orderID"},
+		{"/your-orders/order-details", "orderID"},
+	}
+	var last *parser.OrderDetail
+	for _, s := range sources {
+		raw, err := c.Get(s.path, map[string]string{s.param: orderID})
+		if err != nil {
+			continue
+		}
+		detail, perr := parser.ParseOrderDetail(raw, c.BaseURL, orderID)
+		if perr != nil {
+			continue
+		}
+		last = detail
+		// Good enough when we got the money or the date; otherwise keep trying
+		// the next layout before giving up.
+		if detail.GrandTotal != 0 || detail.PlacedDate != "" {
+			return detail
+		}
+	}
+	return last
 }

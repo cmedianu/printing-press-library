@@ -1,0 +1,16 @@
+{
+  "schema_version": 2,
+  "id": "sync-orders-enrich-and-persist",
+  "applied_at": "2026-06-08",
+  "base_run_id": "20260510-105710",
+  "base_printing_press_version": "4.2.2",
+  "summary": "Give the orders resource a dedicated sync path that parses the HTML listing, enriches each order from its invoice/detail page, and persists structured per-order rows — the generic JSON sync path cannot parse the HTML and the encrypted listing carries only IDs.",
+  "reason": "sync's generic loop fetches JSON and extracts an items array; the orders endpoint returns HTML whose card bodies are client-side encrypted, so the generic path stored a single raw-HTML blob (or nothing) and the local store held no usable order rows (total 0, no date). syncOrdersResource walks the listing for IDs, runs the same enrichOrdersFromInvoice used by `orders list --enrich`, and upserts each order keyed by order ID so grandTotal/placedDate/status/items land in the store. Enrichment now tries the invoice page then falls back to the order-details page, since digital (D01) orders and some detail A/B variants render totals in a layout the invoice page alone misses.",
+  "files": [
+    "internal/cli/sync.go",
+    "internal/cli/orders_list.go",
+    "internal/cli/orders_items.go"
+  ],
+  "validated_outcome": "An enriched OrderSummary round-trips through the store with total/placedDate/status intact (TestSyncOrdersPersistence). NOTE: the live analytics commands (spend, top-items, find, arriving-soon, late, where-is-my-stuff) read the live listing via fetchOrderListPages, not the store, so they need a separate change (store-backing or live enrichment) to benefit from this.",
+  "upstream_issue": ""
+}
