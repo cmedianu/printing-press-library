@@ -464,6 +464,26 @@ func (s *Store) Upsert(resourceType, id string, data json.RawMessage) error {
 	return tx.Commit()
 }
 
+// Delete removes a single record (and its FTS index entry) by resource type and
+// id. No-op semantics: deleting a missing row is not an error.
+func (s *Store) Delete(resourceType, id string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(`DELETE FROM resources WHERE resource_type = ? AND id = ?`, resourceType, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM resources_fts WHERE rowid = ?`, ftsRowID(id)); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: FTS index cleanup failed: %v\n", err)
+	}
+	return tx.Commit()
+}
+
 func (s *Store) Get(resourceType, id string) (json.RawMessage, error) {
 	var data string
 	err := s.db.QueryRow(

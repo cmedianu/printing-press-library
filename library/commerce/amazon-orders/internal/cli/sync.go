@@ -529,6 +529,11 @@ func syncOrdersResource(c *client.Client, db *store.Store, started time.Time, ma
 		return syncResult{Resource: resource, Err: fmt.Errorf("fetching %s: %w", resource, err), Duration: time.Since(started)}
 	}
 
+	// Remove any legacy bogus row keyed by the resource name itself (raw HTML
+	// listing stored by the generic path before orders had a dedicated sync).
+	// "orders" is never a valid order ID, so this only ever clears the artifact.
+	_ = db.Delete(resource, resource)
+
 	// Enrich each order so grandTotal/placedDate/status/items land in the store.
 	enrichOrdersFromInvoice(ctx, c, orders)
 
@@ -843,8 +848,11 @@ func resolveDiscriminatedResource(resource string, obj map[string]any) string {
 func upsertSingleObject(db *store.Store, resource string, data json.RawMessage) error {
 	var obj map[string]any
 	if err := json.Unmarshal(data, &obj); err != nil {
-		// Not a JSON object either - store raw under resource name
-		return db.Upsert(resource, resource, data)
+		// Not JSON (e.g. an HTML listing page that the generic extractor
+		// couldn't parse). Storing the raw bytes creates a bogus row keyed by
+		// the resource name (json_valid=0) that later poisons get-by-id reads —
+		// skip it. Resources with HTML payloads have dedicated sync paths.
+		return nil
 	}
 
 	resource = resolveDiscriminatedResource(resource, obj)

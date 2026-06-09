@@ -1,0 +1,18 @@
+{
+  "schema_version": 2,
+  "id": "local-read-and-window-fixes",
+  "applied_at": "2026-06-08",
+  "base_run_id": "20260510-105710",
+  "base_printing_press_version": "4.2.2",
+  "summary": "Fix the store read/persist layer: analytics no longer default to the current calendar year, `orders list --data-source local` returns the enriched per-order rows, and the generic sync path never persists a raw-HTML row keyed by the resource name.",
+  "reason": "Three coupled defects surfaced once orders were synced to the store. (1) spend/top-items defaulted --window to the current year, so `--by year` only reported the current year and bucketed the rest as (unknown); the default is now empty (all synced history; the store path returns everything, the live fallback still gets a bounded recent window). (2) `orders list` calls resolveRead with isList=false, so a local read did get-by-id on path tail 'orders' and returned the bogus HTML row, which then re-parsed into ~10 ID-only cards; the command now reads enriched rows via loadStoredOrders + window filter and skips ParseOrderList (which expects live HTML). (3) upsertSingleObject stored non-JSON responses (an HTML listing the generic extractor couldn't parse) raw under id=resourceType, creating a json_valid=0 row that poisoned get-by-id reads; it now skips non-JSON, and syncOrdersResource deletes any pre-existing id=='orders' artifact (a new Store.Delete handles the resources + FTS rows).",
+  "files": [
+    "internal/cli/spend.go",
+    "internal/cli/top_items.go",
+    "internal/cli/orders_list.go",
+    "internal/cli/sync.go",
+    "internal/store/store.go"
+  ],
+  "validated_outcome": "orders list --data-source local --time-filter archived returns all 218 enriched rows (totals/dates/items); spend --by year reports 2025 and 2026 buckets; a sync removes the legacy id='orders' raw-HTML row (json_valid=0) while preserving the 218 valid rows.",
+  "upstream_issue": ""
+}

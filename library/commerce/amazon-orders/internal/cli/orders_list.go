@@ -45,28 +45,46 @@ func newOrdersListCmd(flags *rootFlags) *cobra.Command {
 			if flagStartIndex != 0 {
 				params["startIndex"] = fmt.Sprintf("%v", flagStartIndex)
 			}
-			data, prov, err := resolveRead(cmd.Context(), c, flags, "orders", false, path, params, nil)
-			if err != nil {
-				return classifyAPIError(err, flags)
-			}
-			if !flags.dryRun {
-				// Parse Amazon's order-history HTML into structured order summaries.
-				// We skip the generic extractHTMLResponse helper because Amazon does not
-				// embed a __NEXT_DATA__ blob; the order data lives in .order-card divs.
-				_ = htmlRequestParams // silence unused-warning while we keep the variable for parity with sibling endpoints
-				page, perr := parser.ParseOrderList(data, c.BaseURL)
-				if perr != nil {
-					return fmt.Errorf("parsing Amazon order list HTML: %w", perr)
+			_ = htmlRequestParams // kept for parity with sibling endpoints
+			var data json.RawMessage
+			var prov DataProvenance
+			if flags.dataSource == "local" && !flags.dryRun {
+				// Local reads return the enriched per-order rows the store holds
+				// (total/date/status/items), NOT the HTML listing — so we read
+				// them directly rather than round-tripping through ParseOrderList,
+				// which expects the live HTML page.
+				stored, lerr := loadStoredOrders()
+				if lerr != nil || len(stored) == 0 {
+					return fmt.Errorf("no local orders. Run 'amazon-orders-pp-cli sync' first")
 				}
-				// The list page is order-IDs + links only (the card body is
-				// client-side encrypted). --enrich fetches each order's invoice
-				// page to fill total/date/status, at the cost of one request per
-				// order.
-				if flagEnrich {
-					enrichOrdersFromInvoice(cmd.Context(), c, page.Orders)
+				stored = filterOrdersByWindow(stored, flagTimeFilter)
+				if data, err = json.Marshal(stored); err != nil {
+					return fmt.Errorf("marshalling local orders: %w", err)
 				}
-				if data, err = json.Marshal(page.Orders); err != nil {
-					return fmt.Errorf("marshalling parsed orders: %w", err)
+				prov = attachFreshness(DataProvenance{Source: "local", Reason: "user_requested", ResourceType: "orders"}, flags)
+			} else {
+				data, prov, err = resolveRead(cmd.Context(), c, flags, "orders", false, path, params, nil)
+				if err != nil {
+					return classifyAPIError(err, flags)
+				}
+				if !flags.dryRun {
+					// Parse Amazon's order-history HTML into structured order summaries.
+					// We skip the generic extractHTMLResponse helper because Amazon does not
+					// embed a __NEXT_DATA__ blob; the order data lives in .order-card divs.
+					page, perr := parser.ParseOrderList(data, c.BaseURL)
+					if perr != nil {
+						return fmt.Errorf("parsing Amazon order list HTML: %w", perr)
+					}
+					// The list page is order-IDs + links only (the card body is
+					// client-side encrypted). --enrich fetches each order's invoice
+					// page to fill total/date/status, at the cost of one request per
+					// order.
+					if flagEnrich {
+						enrichOrdersFromInvoice(cmd.Context(), c, page.Orders)
+					}
+					if data, err = json.Marshal(page.Orders); err != nil {
+						return fmt.Errorf("marshalling parsed orders: %w", err)
+					}
 				}
 			}
 			// Print provenance to stderr for human-facing output

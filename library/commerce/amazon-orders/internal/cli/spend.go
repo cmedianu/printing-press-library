@@ -69,7 +69,7 @@ Use --year YYYY as a shortcut for --window year-YYYY.
 		},
 	}
 	cmd.Flags().StringVar(&by, "by", "month", "Dimension to roll up by: month, year, ship-to, status.")
-	cmd.Flags().StringVar(&window, "window", defaultYearWindow(), "Time window to scan: year-YYYY, last30days, months-3, months-6, archived (defaults to the current calendar year).")
+	cmd.Flags().StringVar(&window, "window", "", "Time window: year-YYYY, last30days, months-3, months-6 (default: all synced history from the store; recent only on a live fallback). Use --year for a single year.")
 	cmd.Flags().IntVar(&year, "year", 0, "Convenience: roll up the given calendar year (overrides --window).")
 	cmd.Flags().IntVar(&maxPages, "max-pages", 12, "Maximum order-history pages to walk (10 orders/page).")
 	return cmd
