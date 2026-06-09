@@ -75,7 +75,7 @@ These capabilities aren't available in any other tool for this API.
 
   _Helps an agent reason about what the user actually consumes vs one-off purchases._
 
-  > Note: `top-items` and `find` derive items from the order **listing** page. On current Amazon markup the listing is client-side encrypted (order IDs only), so they have no item/total data to work with until the local store is populated (`sync`) or you use the per-order paths. For a live "what did I buy" view use `orders items`; to enrich a listing in place use `orders list --enrich`.
+  > Note: the analytics commands (`spend`, `top-items`, `find`, `arriving-soon`, `late`, `where-is-my-stuff`) read the **local store** first (run `sync` once — instant, offline, no live hammering), and fall back to a live enriched walk when the store is empty. The listing page itself is client-side encrypted (order IDs only), so totals/items come from per-order enrichment either way. `sync --years N` controls how much history to pull (default: current year).
 
   ```bash
   amazon-orders-pp-cli top-items --by total-spend --limit 20 --json
@@ -107,7 +107,7 @@ These capabilities aren't available in any other tool for this API.
 
   _Direct answer to 'when did I order that thing' without scrolling through years of order history._
 
-  Item-level matches need item data: run `sync` first (FTS5 over the local store) or use `orders items` for a live per-order dump. From the live listing alone, `find` only sees order IDs.
+  Reads the local store first (run `sync`), falling back to a live enriched walk. For a focused "what did I buy + how much" dump use `orders items` (one row per line item with unit price).
 
   ```bash
   amazon-orders-pp-cli find 'usb-c cable' --json --select orderId,placedDate,total
@@ -143,7 +143,7 @@ This CLI was generated with browser-observed traffic context.
 
 **Hand-written commands**
 
-- `amazon-orders-pp-cli sync` — Sync order history into the local SQLite store. The orders resource parses the listing and enriches each order from its invoice/detail page, so the store holds full rows (total, placed date, status, items), not just IDs. Use `--since 90d` for incremental, `--full` to re-walk everything.
+- `amazon-orders-pp-cli sync` — Sync order history into the local SQLite store. The orders resource parses the listing and enriches each order from its invoice/detail page, so the store holds full rows (total, placed date, status, line items with unit price), not just IDs. The analytics commands read this store. `--years N` sets how much history to walk (default 1 = current year); `--full` re-walks.
 - `amazon-orders-pp-cli orders list` — List orders with `--time-filter` (year-YYYY, last30days, months-3) and `--start-index` paging. The list page is **order IDs + links only** — Amazon client-side-encrypts the card bodies, so `total`/`placedDate`/`status` are blank here. Add `--enrich` to fill them from each order's invoice page (one request per order), or call `orders get`/`orders invoice` for a single order.
 - `amazon-orders-pp-cli orders get <order-id>` — Show full detail for one order (items, shipments, payment, totals). Amounts are in the marketplace currency (CAD on amazon.ca, GBP on .co.uk, …).
 - `amazon-orders-pp-cli orders items` — Dump every purchased line item across recent orders (one row per item: order ID, placed date, ASIN, title, order total). Scope with `--window`, bound the per-order detail fetches with `--max-orders`.

@@ -152,37 +152,48 @@ func ParseOrderDetail(htmlBytes []byte, baseURL, orderID string) (*OrderDetail, 
 	// Items: scope to data-component="itemTitle" regions so footer / promo
 	// /dp/ links (e.g. the Amazon credit-card nav) are never mistaken for line
 	// items. Each region wraps the product link and title text.
+	// Walk the document in order, pairing each item's data-component="itemTitle"
+	// with the data-component="unitPrice"/"quantity" that follow it (Amazon
+	// renders them as siblings within a purchasedItems row). Indexing into
+	// od.Items keeps the association stable across slice growth; scoping to the
+	// item components excludes footer/promo /dp/ links.
 	itemSeen := map[string]bool{}
-	for _, comp := range FindAllByDataComponent(doc, "itemTitle") {
-		var href string
-		Walk(comp, func(n *html.Node) bool {
-			if href != "" {
-				return false
-			}
-			if n.Type == html.ElementNode && n.Data == "a" {
-				if h := Attr(n, "href"); strings.Contains(h, "/dp/") || strings.Contains(h, "/gp/product/") {
-					href = h
-					return false
-				}
-			}
+	currentIdx := -1
+	Walk(doc, func(n *html.Node) bool {
+		if n.Type != html.ElementNode {
 			return true
-		})
-		title := strings.TrimSpace(VisibleText(comp))
-		asin := ExtractASIN(href)
-		key := asin
-		if key == "" {
-			key = title
 		}
-		if title == "" || itemSeen[key] {
-			continue
+		switch Attr(n, "data-component") {
+		case "itemTitle":
+			href := firstProductHref(n)
+			title := strings.TrimSpace(VisibleText(n))
+			asin := ExtractASIN(href)
+			key := asin
+			if key == "" {
+				key = title
+			}
+			if title == "" || itemSeen[key] {
+				currentIdx = -1
+				return true
+			}
+			itemSeen[key] = true
+			item := OrderItem{ASIN: asin, Title: title}
+			if href != "" {
+				item.ProductURL = abs(baseURL, href)
+			}
+			od.Items = append(od.Items, item)
+			currentIdx = len(od.Items) - 1
+		case "unitPrice":
+			if currentIdx >= 0 && od.Items[currentIdx].UnitPrice == 0 {
+				od.Items[currentIdx].UnitPrice = ExtractMoney(VisibleText(n))
+			}
+		case "quantity":
+			if currentIdx >= 0 && od.Items[currentIdx].Quantity == 0 {
+				od.Items[currentIdx].Quantity = firstInt(VisibleText(n))
+			}
 		}
-		itemSeen[key] = true
-		item := OrderItem{ASIN: asin, Title: title}
-		if href != "" {
-			item.ProductURL = abs(baseURL, href)
-		}
-		od.Items = append(od.Items, item)
-	}
+		return true
+	})
 
 	// Shipments / status: data-component="shipmentStatus" carries the per-parcel
 	// state ("Delivered", "Arriving May 20"). Fall back to legacy class-based
@@ -233,6 +244,50 @@ func ParseOrderDetail(htmlBytes []byte, baseURL, orderID string) (*OrderDetail, 
 	}
 
 	return od, nil
+}
+
+// firstProductHref returns the first /dp/ or /gp/product/ link href within n.
+func firstProductHref(n *html.Node) string {
+	var href string
+	Walk(n, func(x *html.Node) bool {
+		if href != "" {
+			return false
+		}
+		if x.Type == html.ElementNode && x.Data == "a" {
+			if h := Attr(x, "href"); strings.Contains(h, "/dp/") || strings.Contains(h, "/gp/product/") {
+				href = h
+				return false
+			}
+		}
+		return true
+	})
+	return href
+}
+
+// firstInt returns the first run of digits in s as an int, or 0.
+func firstInt(s string) int {
+	start := -1
+	for i := 0; i < len(s); i++ {
+		if s[i] >= '0' && s[i] <= '9' {
+			if start < 0 {
+				start = i
+			}
+		} else if start >= 0 {
+			break
+		}
+	}
+	if start < 0 {
+		return 0
+	}
+	end := start
+	for end < len(s) && s[end] >= '0' && s[end] <= '9' {
+		end++
+	}
+	n := 0
+	for _, c := range s[start:end] {
+		n = n*10 + int(c-'0')
+	}
+	return n
 }
 
 // hasShipment reports whether a shipment with the same status/eta/delivered is

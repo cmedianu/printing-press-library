@@ -159,6 +159,7 @@ func enrichOrdersFromInvoice(ctx context.Context, c *client.Client, orders []par
 			}
 			orders[i].ItemTitles = titles
 			orders[i].ASINs = asins
+			orders[i].Items = detail.Items
 		}
 	}
 }

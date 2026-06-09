@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/mvanhorn/printing-press-library/library/commerce/amazon-orders/internal/client"
+	"github.com/mvanhorn/printing-press-library/library/commerce/amazon-orders/internal/parser"
 	"github.com/mvanhorn/printing-press-library/library/commerce/amazon-orders/internal/store"
 	"github.com/spf13/cobra"
 )
@@ -39,6 +40,7 @@ func newSyncCmd(flags *rootFlags) *cobra.Command {
 	var maxPages int
 	var latestOnly bool
 	var strict bool
+	var years int
 
 	cmd := &cobra.Command{
 		Use:   "sync",
@@ -154,7 +156,7 @@ Exit codes & warnings:
 				go func() {
 					defer wg.Done()
 					for resource := range work {
-						res := syncResource(c, db, resource, sinceTS, full, maxPages)
+						res := syncResource(c, db, resource, sinceTS, full, maxPages, years)
 						results <- res
 					}
 				}()
@@ -259,6 +261,7 @@ Exit codes & warnings:
 	cmd.Flags().IntVar(&maxPages, "max-pages", 100, "Maximum pages to fetch per resource (0 = unlimited; cap-hit emits a sync_warning event)")
 	cmd.Flags().BoolVar(&latestOnly, "latest-only", false, "Refresh head of each resource only; clears resume cursor and caps pages at 1. Mutually exclusive with --since (--since wins).")
 	cmd.Flags().BoolVar(&strict, "strict", false, "Exit non-zero on any per-resource failure (default: only critical failures or all-resource failure exit non-zero).")
+	cmd.Flags().IntVar(&years, "years", 1, "Orders: how many calendar years of history to walk (1 = current year; 2 = current + previous, etc.). Higher values fetch more per run.")
 
 	return cmd
 }
@@ -268,7 +271,7 @@ Exit codes & warnings:
 func syncResource(c interface {
 	Get(string, map[string]string) (json.RawMessage, error)
 	RateLimit() float64
-}, db *store.Store, resource, sinceTS string, full bool, maxPages int) syncResult {
+}, db *store.Store, resource, sinceTS string, full bool, maxPages, years int) syncResult {
 	started := time.Now()
 
 	if !humanFriendly {
@@ -282,7 +285,7 @@ func syncResource(c interface {
 	// and persists structured per-order rows keyed by order ID.
 	if resource == "orders" {
 		if cc, ok := c.(*client.Client); ok {
-			return syncOrdersResource(cc, db, started, maxPages)
+			return syncOrdersResource(cc, db, started, maxPages, years)
 		}
 	}
 
@@ -507,11 +510,11 @@ func syncResource(c interface {
 // orders equivalent of `orders list --enrich` — without it the local store
 // would hold list-only rows (order ID + links, no total/date/status) because
 // the listing page is client-side encrypted.
-func syncOrdersResource(c *client.Client, db *store.Store, started time.Time, maxPages int) syncResult {
+func syncOrdersResource(c *client.Client, db *store.Store, started time.Time, maxPages, years int) syncResult {
 	const resource = "orders"
 	ctx := context.Background()
 
-	orders, err := fetchOrderListPages(ctx, c, "", maxPages)
+	orders, err := fetchAllOrdersForSync(ctx, c, maxPages, years)
 	if err != nil {
 		if w, ok := isSyncAccessWarning(err); ok {
 			if !humanFriendly {
@@ -550,6 +553,41 @@ func syncOrdersResource(c *client.Client, db *store.Store, started time.Time, ma
 		fmt.Fprintf(os.Stdout, `{"event":"sync_complete","resource":"%s","total":%d,"duration_ms":%d}`+"\n", resource, stored, time.Since(started).Milliseconds())
 	}
 	return syncResult{Resource: resource, Count: stored, Duration: time.Since(started)}
+}
+
+// fetchAllOrdersForSync walks `years` calendar-year windows back from the
+// current year (minimum 1), deduping by order ID. Bounding the depth keeps a
+// sync from issuing hundreds of enrichment requests in one run — deep walks are
+// what trip Amazon's bot wall. The first year's failure is fatal (likely an
+// auth wall); a later-year failure ends the walk with whatever was gathered.
+func fetchAllOrdersForSync(ctx context.Context, c *client.Client, maxPages, years int) ([]parser.OrderSummary, error) {
+	if years < 1 {
+		years = 1
+	}
+	seen := map[string]bool{}
+	var all []parser.OrderSummary
+	thisYear := time.Now().Year()
+	for i := 0; i < years; i++ {
+		y := thisYear - i
+		if err := ctx.Err(); err != nil {
+			return all, err
+		}
+		orders, err := fetchOrderListPages(ctx, c, fmt.Sprintf("year-%d", y), maxPages)
+		if err != nil {
+			if i == 0 {
+				return nil, err
+			}
+			break
+		}
+		for _, o := range orders {
+			if o.OrderID == "" || seen[o.OrderID] {
+				continue
+			}
+			seen[o.OrderID] = true
+			all = append(all, o)
+		}
+	}
+	return all, nil
 }
 
 // paginationDefaults holds the resolved pagination parameter names and page size.

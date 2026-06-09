@@ -40,7 +40,7 @@ the listing page does not break out unit prices. For per-item spend run
 			if err != nil {
 				return err
 			}
-			orders, err := fetchOrderListPages(cmd.Context(), c, window, maxPages)
+			orders, err := gatherOrders(cmd.Context(), c, window, maxPages)
 			if err != nil {
 				return err
 			}

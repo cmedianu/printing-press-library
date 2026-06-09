@@ -17,6 +17,8 @@ type PurchasedItem struct {
 	PlacedDate string  `json:"placedDate,omitempty"`
 	ASIN       string  `json:"asin,omitempty"`
 	Title      string  `json:"title"`
+	UnitPrice  float64 `json:"unitPrice,omitempty"`
+	Quantity   int     `json:"quantity,omitempty"`
 	ProductURL string  `json:"productUrl,omitempty"`
 	OrderTotal float64 `json:"orderTotal,omitempty"`
 	Currency   string  `json:"currency,omitempty"`
@@ -47,7 +49,7 @@ order (bounded by --max-orders). Scope the walk with --window to keep it cheap.`
 			if err != nil {
 				return err
 			}
-			orders, err := fetchOrderListPages(cmd.Context(), c, window, maxPages)
+			orders, err := gatherOrders(cmd.Context(), c, window, maxPages)
 			if err != nil {
 				return err
 			}
@@ -76,19 +78,27 @@ func dumpPurchasedItems(ctx context.Context, c *client.Client, orders []parser.O
 		if o.OrderID == "" {
 			continue
 		}
-		detail := fetchOrderEnrichment(c, o.OrderID)
-		if detail == nil {
-			continue
+		// Prefer the line items already on the (store-sourced or enriched)
+		// summary; only fetch the detail page when they're missing.
+		items := o.Items
+		placed, total, currency := o.PlacedDate, o.Total, o.Currency
+		if len(items) == 0 {
+			if detail := fetchOrderEnrichment(c, o.OrderID); detail != nil {
+				items = detail.Items
+				placed, total, currency = detail.PlacedDate, detail.GrandTotal, detail.Currency
+			}
 		}
-		for _, it := range detail.Items {
+		for _, it := range items {
 			out = append(out, PurchasedItem{
-				OrderID:    detail.OrderID,
-				PlacedDate: detail.PlacedDate,
+				OrderID:    o.OrderID,
+				PlacedDate: placed,
 				ASIN:       it.ASIN,
 				Title:      it.Title,
+				UnitPrice:  it.UnitPrice,
+				Quantity:   it.Quantity,
 				ProductURL: it.ProductURL,
-				OrderTotal: detail.GrandTotal,
-				Currency:   detail.Currency,
+				OrderTotal: total,
+				Currency:   currency,
 			})
 		}
 	}

@@ -1,0 +1,24 @@
+{
+  "schema_version": 2,
+  "id": "store-backed-analytics-and-line-items",
+  "applied_at": "2026-06-08",
+  "base_run_id": "20260510-105710",
+  "base_printing_press_version": "4.2.2",
+  "summary": "Make the order-analytics commands read the local store first (live enriched walk as fallback), parse per-line-item unit price/quantity, and bound sync history depth with a --years flag.",
+  "reason": "spend/top-items/find/arriving-soon/late/where-is-my-stuff all read the live listing via fetchOrderListPages, which is order-ID-only on the encrypted markup, so they returned zeros. They now go through gatherOrders: it loads enriched rows from the SQLite store (populated by `sync`) and filters by the requested time window, falling back to a live listing walk + per-order enrichment when the store is empty. Store-first reads are instant, offline, and avoid the repeated live fetches that trip Amazon's bot wall. ParseOrderDetail now pairs each data-component=\"itemTitle\" with the following unitPrice/quantity so line items carry per-item cost; OrderSummary gained an Items field so enrichment and sync persist them. sync walks `--years` calendar-year windows (default 1) instead of deep history — an unbounded multi-year walk issued hundreds of enrichment requests and walled the session.",
+  "files": [
+    "internal/cli/orders_source.go",
+    "internal/cli/spend.go",
+    "internal/cli/top_items.go",
+    "internal/cli/find.go",
+    "internal/cli/arriving_soon.go",
+    "internal/cli/late.go",
+    "internal/cli/where_is_my_stuff.go",
+    "internal/cli/orders_items.go",
+    "internal/cli/sync.go",
+    "internal/parser/order_detail.go",
+    "internal/parser/orders_list.go"
+  ],
+  "validated_outcome": "With orders synced to the store, spend (by month) and top-items return real CAD totals and per-item spend offline (even with a walled live session); orders get extracts unit price (ECCO $196.39 within a $219.96 order).",
+  "upstream_issue": ""
+}

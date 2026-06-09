@@ -60,7 +60,7 @@ Use --year YYYY as a shortcut for --window year-YYYY.
 			if year > 0 {
 				effectiveWindow = fmt.Sprintf("year-%d", year)
 			}
-			orders, err := fetchOrderListPages(cmd.Context(), c, effectiveWindow, maxPages)
+			orders, err := gatherOrders(cmd.Context(), c, effectiveWindow, maxPages)
 			if err != nil {
 				return err
 			}

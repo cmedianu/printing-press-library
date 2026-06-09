@@ -24,7 +24,7 @@ filters to in-flight orders whose ETA has already passed, sorted by ETA.`,
 			if err != nil {
 				return err
 			}
-			orders, err := fetchOrderListPages(cmd.Context(), c, window, maxPages)
+			orders, err := gatherOrders(cmd.Context(), c, window, maxPages)
 			if err != nil {
 				return err
 			}

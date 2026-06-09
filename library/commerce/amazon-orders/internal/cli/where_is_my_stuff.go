@@ -31,7 +31,7 @@ orders without clicking into each one.`,
 			if err != nil {
 				return err
 			}
-			orders, err := fetchOrderListPages(cmd.Context(), c, window, maxPages)
+			orders, err := gatherOrders(cmd.Context(), c, window, maxPages)
 			if err != nil {
 				return err
 			}

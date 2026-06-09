@@ -39,7 +39,7 @@ SQLite store after a 'sync' run.`,
 			if err != nil {
 				return err
 			}
-			orders, err := fetchOrderListPages(cmd.Context(), c, window, maxPages)
+			orders, err := gatherOrders(cmd.Context(), c, window, maxPages)
 			if err != nil {
 				return err
 			}

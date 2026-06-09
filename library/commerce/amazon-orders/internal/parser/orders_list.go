@@ -22,6 +22,10 @@ type OrderSummary struct {
 	DeliveredOn string   `json:"deliveredOn,omitempty"` // ISO YYYY-MM-DD
 	ItemTitles  []string `json:"itemTitles,omitempty"`
 	ASINs       []string `json:"asins,omitempty"`
+	// Items carries the full per-line-item detail (title, ASIN, unit price,
+	// quantity) once an order has been enriched from its detail/invoice page.
+	// Empty on a bare listing fetch.
+	Items []OrderItem `json:"items,omitempty"`
 	DetailURL   string   `json:"detailUrl,omitempty"`
 	InvoiceURL  string   `json:"invoiceUrl,omitempty"`
 	TrackURL    string   `json:"trackUrl,omitempty"`
