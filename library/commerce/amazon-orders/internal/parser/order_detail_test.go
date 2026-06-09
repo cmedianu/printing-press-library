@@ -83,6 +83,49 @@ func TestParseOrderDetailPinFallback(t *testing.T) {
 	}
 }
 
+// TestParseOrderDetailDigitalTotal covers digital (D01) orders, whose grand
+// total label is "Total for this Order", not "Grand Total".
+func TestParseOrderDetailDigitalTotal(t *testing.T) {
+	html := `<html><head><script>var ue_sid='143-8440915-8787300';</script></head><body>
+<div data-component="orderId"><span>D01-6714721-4915408</span></div>
+<div data-component="orderDate"><span>June 6, 2026</span></div>
+<div data-component="itemTitle"><a href="/dp/B09TWVB57D">Paramount+</a></div>
+<ul><li><div><span>Item(s) Subtotal:</span></div><div class="od-line-item-row-content">   <span>$11.99</span></div></li>
+<li><div><span class="a-text-bold">Total for this Order:</span></div><div class="od-line-item-row-content">   <span>$13.43</span></div></li></ul>
+</body></html>`
+	od, err := ParseOrderDetail([]byte(html), "https://www.amazon.ca", "D01-6714721-4915408")
+	if err != nil {
+		t.Fatalf("ParseOrderDetail: %v", err)
+	}
+	if od.OrderID != "D01-6714721-4915408" {
+		t.Errorf("OrderID = %q", od.OrderID)
+	}
+	if od.GrandTotal != 13.43 {
+		t.Errorf("GrandTotal = %v, want 13.43 (digital 'Total for this Order' label)", od.GrandTotal)
+	}
+	if od.PlacedDate != "2026-06-06" {
+		t.Errorf("PlacedDate = %q, want 2026-06-06", od.PlacedDate)
+	}
+}
+
+// TestParseOrderDetailCancelled covers a cancelled order, whose detail page is
+// near-empty: it should be labeled Cancelled rather than looking like a parse
+// failure.
+func TestParseOrderDetailCancelled(t *testing.T) {
+	html := `<html><body><div id="main">Your order was cancelled. Continue shopping</div>
+<div id="footer"><a href="/your-orders">Cancelled orders</a></div></body></html>`
+	od, err := ParseOrderDetail([]byte(html), "https://www.amazon.ca", "701-9842861-6277825")
+	if err != nil {
+		t.Fatalf("ParseOrderDetail: %v", err)
+	}
+	if od.GrandTotal != 0 {
+		t.Errorf("GrandTotal = %v, want 0 (cancelled order has no charged total)", od.GrandTotal)
+	}
+	if len(od.Shipments) == 0 || od.Shipments[0].Status != "Cancelled" {
+		t.Errorf("Shipments = %+v, want first status Cancelled", od.Shipments)
+	}
+}
+
 func TestCurrencyForBaseURL(t *testing.T) {
 	tests := map[string]string{
 		"https://www.amazon.ca":    "CAD",

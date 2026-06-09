@@ -140,9 +140,13 @@ func ParseOrderDetail(htmlBytes []byte, baseURL, orderID string) (*OrderDetail, 
 			break
 		}
 	}
-	od.GrandTotal = moneyAfter(docText, "Grand Total")
-	if od.GrandTotal == 0 {
-		od.GrandTotal = moneyAfter(docText, "Order Total")
+	// Grand total label varies: physical orders use "Grand Total", digital
+	// (D01) orders use "Total for this Order", some variants "Order Total".
+	for _, lbl := range []string{"Grand Total", "Total for this Order", "Order Total"} {
+		if v := moneyAfter(docText, lbl); v != 0 {
+			od.GrandTotal = v
+			break
+		}
 	}
 
 	// Items: scope to data-component="itemTitle" regions so footer / promo
@@ -213,6 +217,18 @@ func ParseOrderDetail(htmlBytes []byte, baseURL, orderID string) (*OrderDetail, 
 				return true
 			})
 			od.Shipments = append(od.Shipments, ship)
+		}
+	}
+
+	// Cancelled orders render a near-empty page (no shipmentStatus component, no
+	// orderDate, no totals). When nothing else was found, label the order
+	// Cancelled so a dump explains the empty row instead of looking like a parse
+	// failure. Scoped to the no-shipment case to avoid matching a "Cancelled
+	// orders" nav link on a normal order page.
+	if len(od.Shipments) == 0 {
+		lower := strings.ToLower(docText)
+		if strings.Contains(lower, "cancelled") || strings.Contains(lower, "canceled") {
+			od.Shipments = append(od.Shipments, ShipmentSummary{Status: "Cancelled"})
 		}
 	}
 
